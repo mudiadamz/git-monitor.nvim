@@ -29,7 +29,8 @@ or all of them — without leaving the panel.
   dirty in a single call.
 - **Actions in the panel**: `r` fetch all, `p`/`P` pull/push the repo under the
   cursor (push confirms), `\p`/`\P` pull/push all (each confirms).
-  `pull` = stash-if-dirty → pull → stash pop.
+  `pull` = stash-if-dirty → pull → stash pop (only a stash it made itself; if
+  the stash fails, nothing is pulled).
 - Clear **cursorline highlight**; the cursor is clamped to repo rows so `j`/`k`
   moves repo-to-repo.
 - git runs list-form / direct (no shell) — works even when `'shell'` is

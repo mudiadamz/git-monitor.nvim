@@ -299,35 +299,74 @@ function M.confirm(msg)
   return vim.fn.confirm(msg, "&Yes\n&No", 2) == 1
 end
 
--- Pull: stash (if dirty) -> pull -> stash pop. opts = { quiet, done }.
-function M.pull_repo(r, opts)
-  opts = opts or {}
-  local dirty = r.status and r.status.dirty
-  r.busy = "pull"; update()
-  local function finish(res)
+-- What git said about a failed command.
+local function message(res)
+  return vim.trim(res.stderr ~= "" and res.stderr or res.stdout)
+end
+
+-- Run `git <args>` in r between a stash push and pop. Both the need for a stash
+-- and whether one was made are asked from git (r.status may be stale), so a
+-- stash the user made is never popped. ok_text is the notification on success.
+local function run_stashed(r, args, ok_text, opts)
+  local function err(text) vim.notify(text, vim.log.levels.ERROR) end
+  local function finish(res, what)
     r.busy = nil
-    if res and res.code ~= 0 then
-      vim.notify("git pull " .. r.name .. ": " .. vim.trim(res.stderr ~= "" and res.stderr or res.stdout),
-        vim.log.levels.ERROR)
+    if res.code ~= 0 then
+      err("git " .. what .. " " .. r.name .. ": " .. message(res))
     elseif not opts.quiet then
-      vim.notify("git pull " .. r.name .. ": ok", vim.log.levels.INFO)
+      vim.notify(ok_text, vim.log.levels.INFO)
     end
     status_async(r, function() if opts.done then opts.done(res) end end)
   end
-  local function do_pull()
-    run(r.dir, { "pull" }, function(res_pull)
-      if dirty then
-        run(r.dir, { "stash", "pop" }, function() finish(res_pull) end)
-      else
-        finish(res_pull)
-      end
+  local function top_stash(cb)
+    run(r.dir, { "rev-parse", "-q", "--verify", "refs/stash" }, function(res)
+      cb(res.code == 0 and vim.trim(res.stdout) or nil)
     end)
   end
-  if dirty then
-    run(r.dir, { "stash", "push", "--include-untracked", "-q" }, function() do_pull() end)
-  else
-    do_pull()
+  -- mine = id of the stash made here, nil when there is none.
+  local function pop(mine, done)
+    if not mine then return done() end
+    top_stash(function(top)
+      if top ~= mine then
+        err("git stash pop " .. r.name .. ": your changes are still in the stash (" .. mine:sub(1, 7)
+          .. "): it is no longer the latest one")
+        return done()
+      end
+      run(r.dir, { "stash", "pop" }, function(res)
+        if res.code ~= 0 then
+          err("git stash pop " .. r.name .. ": your changes are still in the stash: " .. message(res))
+        end
+        done()
+      end)
+    end)
   end
+  local function op(mine)
+    run(r.dir, args, function(res)
+      pop(mine, function() finish(res, args[1]) end)
+    end)
+  end
+
+  r.busy = args[1]; update()
+  run(r.dir, { "status", "--porcelain" }, function(st)
+    if st.code == 0 and st.stdout == "" then return op(nil) end
+    top_stash(function(before)
+      run(r.dir, { "stash", "push", "--include-untracked" }, function(res)
+        top_stash(function(after)
+          local mine = after ~= before and after or nil
+          if res.code == 0 then return op(mine) end
+          if mine then -- e.g. an untracked file is locked: saved, but not all cleaned
+            err("git stash push " .. r.name .. ": failed halfway, see also stash " .. mine:sub(1, 7))
+          end
+          finish(res, "stash push")
+        end)
+      end)
+    end)
+  end)
+end
+
+-- Pull: stash (if dirty) -> pull -> stash pop. opts = { quiet, done }.
+function M.pull_repo(r, opts)
+  run_stashed(r, { "pull" }, "git pull " .. r.name .. ": ok", opts or {})
 end
 
 -- Push. opts = { quiet, done }.
@@ -356,33 +395,7 @@ end
 
 -- Checkout <branch>: stash (if dirty) -> checkout -> stash pop. opts={quiet,done}.
 function M.checkout_repo(r, branch, opts)
-  opts = opts or {}
-  local dirty = r.status and r.status.dirty
-  r.busy = "checkout"; update()
-  local function finish(res)
-    r.busy = nil
-    if res and res.code ~= 0 then
-      vim.notify("git checkout " .. r.name .. ": " .. vim.trim(res.stderr ~= "" and res.stderr or res.stdout),
-        vim.log.levels.ERROR)
-    elseif not opts.quiet then
-      vim.notify("git checkout " .. r.name .. " -> " .. branch .. ": ok", vim.log.levels.INFO)
-    end
-    status_async(r, function() if opts.done then opts.done(res) end end)
-  end
-  local function do_checkout()
-    run(r.dir, { "checkout", branch }, function(res_co)
-      if dirty then
-        run(r.dir, { "stash", "pop" }, function() finish(res_co) end)
-      else
-        finish(res_co)
-      end
-    end)
-  end
-  if dirty then
-    run(r.dir, { "stash", "push", "--include-untracked", "-q" }, function() do_checkout() end)
-  else
-    do_checkout()
-  end
+  run_stashed(r, { "checkout", branch }, "git checkout " .. r.name .. " -> " .. branch .. ": ok", opts or {})
 end
 
 -- Checkout a branch in the repo under the cursor (prompts for the branch).

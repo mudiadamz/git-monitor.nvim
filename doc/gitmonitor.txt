@@ -47,6 +47,8 @@ PANEL KEYS                                                 *gitmonitor-keys*
   j / k        move between repos (highlighted; cursor clamped to repo rows)
   q / <Esc>    close
 
+Pull and checkout pop only a stash they made; if stashing fails, they stop.
+
 ==============================================================================
 API                                                          *gitmonitor-api*
 

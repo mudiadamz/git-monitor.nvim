@@ -175,6 +175,108 @@ else
   eq(stat(RT, "repo").branch, "feature", "switched to the feature branch")
   eq(stat(RT, "repo").dirty, true, "WIP preserved across checkout (stash -> checkout -> pop)")
   gm.close()
+
+  -- ---- stash safety: the cached status may be stale ----------------------
+  group("stash safety (stale status, failing stash)")
+  local function read(d, f)
+    return vim.fn.filereadable(d .. "/" .. f) == 1 and table.concat(vim.fn.readfile(d .. "/" .. f), "|") or nil
+  end
+  local function commit(d, msg)
+    gitc(d, { "add", "-A" })
+    gitc(d, { "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg })
+  end
+  -- A clone with a.txt = "one" pushed, and a branch "feature" at that commit.
+  local function clone_repo()
+    local bare, d = vim.fn.tempname(), vim.fn.tempname()
+    vim.fn.systemlist({ "git", "init", "--bare", "-q", bare })
+    vim.fn.systemlist({ "git", "clone", "-q", bare, d })
+    gitc(d, { "config", "user.email", "t@e" }); gitc(d, { "config", "user.name", "t" })
+    vim.fn.writefile({ "one" }, d .. "/a.txt")
+    commit(d, "c1")
+    gitc(d, { "push", "-q", "-u", "origin", "HEAD" })
+    gitc(d, { "branch", "feature" })
+    return { name = "root", dir = d }
+  end
+  -- The same with ten lines, the last one changed in the target: ahead on the
+  -- remote (for pull) and on "feature" (for checkout), not yet in the work tree.
+  local function diverged()
+    local d = clone_repo().dir
+    local lines = { "one", "2", "3", "4", "5", "6", "7", "8", "9", "ten" }
+    vim.fn.writefile(lines, d .. "/a.txt")
+    commit(d, "ten lines")
+    lines[10] = "ten, target"
+    vim.fn.writefile(lines, d .. "/a.txt")
+    commit(d, "target")
+    gitc(d, { "push", "-q" })
+    gitc(d, { "branch", "-f", "feature" })
+    gitc(d, { "reset", "-q", "--hard", "HEAD~1" })
+    return { name = "root", dir = d }
+  end
+  -- Run the op (quiet) and return its result + the ERROR notifications.
+  local function run_op(op, repo)
+    local res
+    local errors, realnotify = {}, vim.notify
+    vim.notify = function(msg, level)
+      if level == vim.log.levels.ERROR then errors[#errors + 1] = msg end
+    end
+    local o = { quiet = true, done = function(x) res = x end }
+    if op == "pull" then gm.pull_repo(repo, o) else gm.checkout_repo(repo, "feature", o) end
+    vim.wait(8000, function() return res ~= nil end)
+    vim.notify = realnotify
+    return res or {}, table.concat(errors, "\n")
+  end
+  local function stashes(d) return #gitc(d, { "stash", "list" }) end
+
+  local function safety_cases(op)
+    -- stale dirty: read as dirty, committed since; an older stash exists
+    local s = clone_repo()
+    vim.fn.writefile({ "old experiment" }, s.dir .. "/a.txt")
+    gitc(s.dir, { "stash", "push", "-q" })
+    vim.fn.writefile({ "new" }, s.dir .. "/b.txt")
+    s.status = stat(s.dir, "root")
+    commit(s.dir, "c2")
+    eq(s.status.dirty, true, op .. ": cached status is stale dirty")
+    local res = run_op(op, s)
+    eq(res.code, 0, op .. ": stale dirty status, op succeeds")
+    eq(stashes(s.dir), 1, op .. ": stale dirty status leaves an older stash alone")
+    eq(read(s.dir, "a.txt"), "one", op .. ": older stash not applied to the work tree")
+
+    -- stale clean: a.txt changed in the target and, unseen by the panel, locally
+    s = diverged()
+    s.status = stat(s.dir, "root")
+    vim.fn.writefile({ "one, local", "2", "3", "4", "5", "6", "7", "8", "9", "ten" }, s.dir .. "/a.txt")
+    vim.fn.writefile({ "wip" }, s.dir .. "/new.txt")
+    eq(s.status.dirty, false, op .. ": cached status is stale clean")
+    res = run_op(op, s)
+    eq(res.code, 0, op .. ": stale clean status with real changes, op succeeds")
+    eq(read(s.dir, "a.txt"), "one, local|2|3|4|5|6|7|8|9|ten, target", op .. ": stale clean status, changes preserved")
+    eq(read(s.dir, "new.txt"), "wip", op .. ": stale clean status, untracked file preserved")
+    eq(stashes(s.dir), 0, op .. ": its own stash is popped")
+
+    -- failing pop: the same line changed in the target and locally
+    s = diverged()
+    vim.fn.writefile({ "one", "2", "3", "4", "5", "6", "7", "8", "9", "ten, local" }, s.dir .. "/a.txt")
+    s.status = stat(s.dir, "root")
+    local errors
+    res, errors = run_op(op, s)
+    eq(res.code, 0, op .. ": failing pop, done gets the result of the op")
+    ok(errors:find("still in the stash", 1, true) ~= nil and errors:find("CONFLICT", 1, true) ~= nil,
+      op .. ": failing pop notifies, also when quiet")
+    eq(stashes(s.dir), 1, op .. ": failing pop keeps the stash")
+
+    -- failing stash push: index.lock makes it fail; nothing may run after it
+    s = clone_repo()
+    vim.fn.writefile({ "wip" }, s.dir .. "/a.txt")
+    s.status = stat(s.dir, "root")
+    vim.fn.writefile({}, s.dir .. "/.git/index.lock")
+    res, errors = run_op(op, s)
+    vim.fn.delete(s.dir .. "/.git/index.lock")
+    ok(res.code ~= 0 and errors:find("git stash push root: %S") ~= nil, op .. ": failing stash push is reported")
+    eq(read(s.dir, "a.txt"), "wip", op .. ": failing stash push leaves the changes")
+    eq(stat(s.dir, "root").branch, s.status.branch, op .. ": failing stash push stays on the branch")
+  end
+  safety_cases("pull")
+  safety_cases("checkout")
 end
 
 -- ---------------------------------------------------------------------------
