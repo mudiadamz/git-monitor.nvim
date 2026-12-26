@@ -3,6 +3,8 @@
 A floating **multi-repo git panel** for Neovim — monitor *and* control a parent
 repo plus every nested git sub-repo (the polyrepo layout) from one place.
 
+![Three git repos in one Neovim window: fetch all, pull one, the uncommitted edit is still there](assets/demo.gif)
+
 ```
  Repo                    |  Branch  |  Local  |  Upstream
 -----------------------------------------------------------
