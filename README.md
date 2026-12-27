@@ -107,6 +107,10 @@ The suite is self-contained (creates temp git fixtures incl. a bare remote) and
 covers rendering, async open, the cursor highlight/clamp, the push confirm, and
 live fetch / pull / push. Exit code 0 = all pass.
 
+## Author
+
+Made by [Adam Mudianto](https://mudiadamz.github.io/), a developer lead from Indonesia, making software since 2015. How I lead a build: [three real examples](https://mudiadamz.github.io/leading-builds/) (in Indonesian).
+
 ## License
 
 MIT
